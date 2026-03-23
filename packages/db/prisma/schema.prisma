@@ -1,0 +1,655 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum Provider {
+  openai
+  anthropic
+  google
+  mistral
+  cohere
+  together
+  groq
+}
+
+enum ProjectRole {
+  owner
+  admin
+  member
+  viewer
+}
+
+enum EvalMode {
+  standard
+  pairwise
+  debate
+  batch
+}
+
+enum EvalStatus {
+  pending
+  running
+  completed
+  failed
+  cancelled
+}
+
+enum ScaleType {
+  binary
+  discrete_1_3
+  discrete_1_5
+  discrete_1_10
+  pairwise
+}
+
+enum ChecklistCategory {
+  naming
+  structure
+  formatting
+  cosmetic
+  other
+}
+
+enum ChecklistSeverity {
+  error
+  warning
+  info
+}
+
+enum ComplexityLabel {
+  trivial
+  easy
+  medium
+  hard
+  expert
+}
+
+enum PairwiseVerdict {
+  A
+  B
+  tie_good
+  tie_bad
+}
+
+enum DebateRole {
+  advocate_a
+  advocate_b
+  judge
+}
+
+enum ReviewStatus {
+  pending
+  in_progress
+  completed
+  approved
+  rejected
+}
+
+enum AuditAction {
+  created
+  updated
+  deleted
+  evaluated
+  reviewed
+  approved
+  rejected
+  exported
+}
+
+// ─── NextAuth Models ──────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts       Account[]
+  sessions       Session[]
+  projectMembers ProjectMember[]
+  humanReviews   HumanReview[]
+  auditLogs      AuditLog[]
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ─── API Keys ─────────────────────────────────────────────────────────────────
+
+model ApiKey {
+  id           String   @id @default(cuid())
+  projectId    String
+  provider     Provider
+  encryptedKey String
+  label        String?
+  isActive     Boolean  @default(true)
+  lastUsedAt   DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, provider])
+  @@map("api_keys")
+}
+
+// ─── Projects ─────────────────────────────────────────────────────────────────
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  slug        String   @unique
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members         ProjectMember[]
+  apiKeys         ApiKey[]
+  instructionDocs InstructionDoc[]
+  systemPrompts   SystemPrompt[]
+  rubricSets      RubricSet[]
+  reviewChecklists ReviewChecklist[]
+  modelConfigs    ModelConfig[]
+  datasets        Dataset[]
+  evaluationRuns  EvaluationRun[]
+  budgetConfigs   BudgetConfig[]
+  costEvents      CostEvent[]
+
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String      @id @default(cuid())
+  projectId String
+  userId    String
+  role      ProjectRole @default(member)
+  joinedAt  DateTime    @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@map("project_members")
+}
+
+// ─── Instructions & Prompts ───────────────────────────────────────────────────
+
+model InstructionDoc {
+  id          String   @id @default(cuid())
+  projectId   String
+  name        String
+  content     String
+  version     Int      @default(1)
+  isActive    Boolean  @default(true)
+  s3Key       String?
+  mimeType    String?
+  sizeBytes   Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  evaluationRuns EvaluationRun[]
+
+  @@map("instruction_docs")
+}
+
+model SystemPrompt {
+  id        String   @id @default(cuid())
+  projectId String
+  name      String
+  content   String
+  version   Int      @default(1)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  evaluationRuns EvaluationRun[]
+
+  @@map("system_prompts")
+}
+
+// ─── Rubrics ──────────────────────────────────────────────────────────────────
+
+model RubricSet {
+  id          String    @id @default(cuid())
+  projectId   String
+  name        String
+  description String?
+  scaleType   ScaleType @default(discrete_1_5)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  metrics        Metric[]
+  evaluationRuns EvaluationRun[]
+
+  @@map("rubric_sets")
+}
+
+model Metric {
+  id           String   @id @default(cuid())
+  rubricSetId  String
+  parentId     String?
+  name         String
+  description  String?
+  weight       Float    @default(1.0)
+  sortOrder    Int      @default(0)
+  guidanceText String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  rubricSet   RubricSet @relation(fields: [rubricSetId], references: [id], onDelete: Cascade)
+  parent      Metric?   @relation("MetricHierarchy", fields: [parentId], references: [id])
+  subMetrics  Metric[]  @relation("MetricHierarchy")
+  evalResults EvalResult[]
+  mlMetricConfigs MlMetricConfig[]
+
+  @@map("metrics")
+}
+
+// ─── Review Checklists ────────────────────────────────────────────────────────
+
+model ReviewChecklist {
+  id          String   @id @default(cuid())
+  projectId   String
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  items          ChecklistItem[]
+  evaluationRuns EvaluationRun[]
+
+  @@map("review_checklists")
+}
+
+model ChecklistItem {
+  id          String            @id @default(cuid())
+  checklistId String
+  category    ChecklistCategory @default(other)
+  severity    ChecklistSeverity @default(warning)
+  label       String
+  description String?
+  pattern     String?
+  isActive    Boolean           @default(true)
+  sortOrder   Int               @default(0)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  checklist ReviewChecklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+
+  @@map("checklist_items")
+}
+
+// ─── Model Configs ────────────────────────────────────────────────────────────
+
+model ModelConfig {
+  id           String   @id @default(cuid())
+  projectId    String
+  name         String
+  provider     Provider
+  modelId      String
+  temperature  Float    @default(0.0)
+  maxTokens    Int      @default(2048)
+  topP         Float?
+  extraParams  Json?
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  evaluationRuns EvaluationRun[]
+
+  @@map("model_configs")
+}
+
+// ─── Datasets ─────────────────────────────────────────────────────────────────
+
+model Dataset {
+  id          String   @id @default(cuid())
+  projectId   String
+  name        String
+  description String?
+  s3Key       String?
+  mimeType    String?
+  sizeBytes   Int?
+  rowCount    Int?
+  columnMap   Json?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  samples        DataSample[]
+  evaluationRuns EvaluationRun[]
+
+  @@map("datasets")
+}
+
+model DataSample {
+  id              String          @id @default(cuid())
+  datasetId       String
+  externalId      String?
+  inputText       String
+  referenceOutput String?
+  metadata        Json?
+  complexity      ComplexityLabel?
+  tags            String[]
+  createdAt       DateTime        @default(now())
+
+  dataset     Dataset      @relation(fields: [datasetId], references: [id], onDelete: Cascade)
+  evalResults EvalResult[]
+  pairwiseResultsA PairwiseResult[] @relation("SampleA")
+  pairwiseResultsB PairwiseResult[] @relation("SampleB")
+
+  @@index([datasetId])
+  @@map("data_samples")
+}
+
+// ─── Evaluation Runs ──────────────────────────────────────────────────────────
+
+model EvaluationRun {
+  id               String     @id @default(cuid())
+  projectId        String
+  datasetId        String
+  rubricSetId      String?
+  modelConfigId    String?
+  instructionDocId String?
+  systemPromptId   String?
+  checklistId      String?
+  name             String
+  mode             EvalMode   @default(standard)
+  status           EvalStatus @default(pending)
+  samplingN        Int        @default(1)
+  majorityVoting   Boolean    @default(false)
+  positionSwap     Boolean    @default(false)
+  errorMessage     String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  project        Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  dataset        Dataset          @relation(fields: [datasetId], references: [id])
+  rubricSet      RubricSet?       @relation(fields: [rubricSetId], references: [id])
+  modelConfig    ModelConfig?     @relation(fields: [modelConfigId], references: [id])
+  instructionDoc InstructionDoc?  @relation(fields: [instructionDocId], references: [id])
+  systemPrompt   SystemPrompt?    @relation(fields: [systemPromptId], references: [id])
+  checklist      ReviewChecklist? @relation(fields: [checklistId], references: [id])
+
+  evalResults    EvalResult[]
+  debateSessions DebateSession[]
+  pairwiseResults PairwiseResult[]
+  reviewRounds   ReviewRound[]
+  mlMetricConfigs MlMetricConfig[]
+
+  @@index([projectId, status])
+  @@map("evaluation_runs")
+}
+
+model EvalResult {
+  id              String   @id @default(cuid())
+  evaluationRunId String
+  dataSampleId    String
+  metricId        String?
+  judgeModel      String
+  promptTokens    Int      @default(0)
+  completionTokens Int     @default(0)
+  rawOutput       String
+  reasoning       String?
+  score           Float?
+  label           String?
+  logprobs        Json?
+  samplingIndex   Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  evaluationRun EvaluationRun @relation(fields: [evaluationRunId], references: [id], onDelete: Cascade)
+  dataSample    DataSample    @relation(fields: [dataSampleId], references: [id])
+  metric        Metric?       @relation(fields: [metricId], references: [id])
+  humanReviews  HumanReview[]
+  mlMetricResults MlMetricResult[]
+
+  @@index([evaluationRunId])
+  @@index([dataSampleId])
+  @@map("eval_results")
+}
+
+// ─── Debate ───────────────────────────────────────────────────────────────────
+
+model DebateSession {
+  id              String   @id @default(cuid())
+  evaluationRunId String
+  dataSampleId    String?
+  topic           String
+  rounds          Int      @default(3)
+  verdict         String?
+  verdictReasoning String?
+  completedAt     DateTime?
+  createdAt       DateTime @default(now())
+
+  evaluationRun EvaluationRun @relation(fields: [evaluationRunId], references: [id], onDelete: Cascade)
+  turns         DebateTurn[]
+
+  @@map("debate_sessions")
+}
+
+model DebateTurn {
+  id              String     @id @default(cuid())
+  debateSessionId String
+  role            DebateRole
+  roundNumber     Int
+  model           String
+  content         String
+  promptTokens    Int        @default(0)
+  completionTokens Int       @default(0)
+  createdAt       DateTime   @default(now())
+
+  debateSession DebateSession @relation(fields: [debateSessionId], references: [id], onDelete: Cascade)
+
+  @@index([debateSessionId])
+  @@map("debate_turns")
+}
+
+// ─── Pairwise ─────────────────────────────────────────────────────────────────
+
+model PairwiseResult {
+  id              String          @id @default(cuid())
+  evaluationRunId String
+  sampleAId       String
+  sampleBId       String
+  judgeModel      String
+  verdict         PairwiseVerdict
+  reasoning       String?
+  promptTokens    Int             @default(0)
+  completionTokens Int            @default(0)
+  positionSwapped Boolean         @default(false)
+  consistencyPair String?
+  createdAt       DateTime        @default(now())
+
+  evaluationRun EvaluationRun @relation(fields: [evaluationRunId], references: [id], onDelete: Cascade)
+  sampleA       DataSample    @relation("SampleA", fields: [sampleAId], references: [id])
+  sampleB       DataSample    @relation("SampleB", fields: [sampleBId], references: [id])
+
+  @@index([evaluationRunId])
+  @@map("pairwise_results")
+}
+
+// ─── ML Metrics ───────────────────────────────────────────────────────────────
+
+model MlMetricConfig {
+  id              String   @id @default(cuid())
+  evaluationRunId String
+  metricId        String?
+  metricType      String
+  parameters      Json?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  evaluationRun EvaluationRun @relation(fields: [evaluationRunId], references: [id], onDelete: Cascade)
+  metric        Metric?       @relation(fields: [metricId], references: [id])
+  results       MlMetricResult[]
+
+  @@map("ml_metric_configs")
+}
+
+model MlMetricResult {
+  id               String   @id @default(cuid())
+  mlMetricConfigId String
+  evalResultId     String
+  score            Float
+  details          Json?
+  createdAt        DateTime @default(now())
+
+  mlMetricConfig MlMetricConfig @relation(fields: [mlMetricConfigId], references: [id], onDelete: Cascade)
+  evalResult     EvalResult     @relation(fields: [evalResultId], references: [id], onDelete: Cascade)
+
+  @@map("ml_metric_results")
+}
+
+// ─── Human Review ─────────────────────────────────────────────────────────────
+
+model ReviewRound {
+  id              String       @id @default(cuid())
+  evaluationRunId String
+  name            String
+  status          ReviewStatus @default(pending)
+  samplingRate    Float        @default(1.0)
+  dueAt           DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  evaluationRun EvaluationRun @relation(fields: [evaluationRunId], references: [id], onDelete: Cascade)
+  humanReviews  HumanReview[]
+
+  @@map("review_rounds")
+}
+
+model HumanReview {
+  id            String       @id @default(cuid())
+  reviewRoundId String
+  evalResultId  String
+  reviewerId    String
+  status        ReviewStatus @default(pending)
+  agreedWithLlm Boolean?
+  overrideScore Float?
+  comment       String?
+  timeSpentSecs Int?
+  reviewedAt    DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  reviewRound ReviewRound @relation(fields: [reviewRoundId], references: [id], onDelete: Cascade)
+  evalResult  EvalResult  @relation(fields: [evalResultId], references: [id])
+  reviewer    User        @relation(fields: [reviewerId], references: [id])
+
+  @@map("human_reviews")
+}
+
+// ─── Audit Log ────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id         String      @id @default(cuid())
+  userId     String?
+  action     AuditAction
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime    @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@map("audit_logs")
+}
+
+// ─── Budget ───────────────────────────────────────────────────────────────────
+
+model BudgetConfig {
+  id              String   @id @default(cuid())
+  projectId       String   @unique
+  monthlyLimitUsd Float?
+  alertThreshold  Float    @default(0.8)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("budget_configs")
+}
+
+model CostEvent {
+  id              String   @id @default(cuid())
+  projectId       String
+  provider        Provider
+  modelId         String
+  promptTokens    Int
+  completionTokens Int
+  costUsd         Float
+  evaluationRunId String?
+  occurredAt      DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, occurredAt])
+  @@map("cost_events")
+}
